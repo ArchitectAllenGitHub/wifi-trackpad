@@ -1,0 +1,10 @@
+{
+  "name": "Wi-Fi 触摸板",
+  "short_name": "触摸板",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#000000",
+  "theme_color": "#101518"
+}

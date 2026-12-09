@@ -1,0 +1,107 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  background: #101518;
+  color: #f6f7f5;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  overscroll-behavior: none;
+}
+
+:root:has(#pad:not([hidden])) { overflow: hidden; }
+
+main:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(100%, 620px);
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+
+header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+h1 { margin: 0; font-size: 1.5rem; }
+output { color: #b9c5c7; font-size: .875rem; text-align: right; }
+.hint { margin: 0; color: #b9c5c7; font-size: .875rem; }
+
+form, button, input { border: 1px solid #34464a; }
+form { padding: 14px; border-radius: 16px; background: #182126; }
+label { display: block; margin-bottom: 8px; }
+.pairing-row { display: flex; gap: 8px; }
+
+button, input {
+  padding: 12px;
+  border-radius: 10px;
+  background: #202c30;
+  color: inherit;
+  font: inherit;
+}
+
+input { flex: 1; min-width: 0; }
+button { min-height: 48px; touch-action: manipulation; }
+button:active:not(:disabled) { background: #3c5d55; }
+button:disabled { opacity: .55; }
+#pairing-error { color: #ffb49f; margin: 8px 0 0; }
+#pairing-error:empty { display: none; }
+
+#pad {
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  background: #000;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+#wake-panel:not([hidden]) {
+  position: absolute;
+  inset: auto 0 max(12px, env(safe-area-inset-bottom));
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  pointer-events: none;
+}
+
+#wake-status {
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: #182126;
+  text-align: center;
+}
+
+#wake-retry {
+  pointer-events: auto;
+  padding: 6px 10px;
+  font-size: .875rem;
+  white-space: nowrap;
+}
+
+@media (orientation: portrait) and (pointer: coarse) {
+  #pad {
+    inset: 0 auto auto 100%;
+    width: 100dvh;
+    height: 100dvw;
+    transform: rotate(90deg);
+    transform-origin: top left;
+  }
+
+  #wake-panel:not([hidden]) {
+    bottom: max(12px, env(safe-area-inset-left));
+  }
+}
