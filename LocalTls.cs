@@ -11,6 +11,43 @@ internal static class LocalTls
     private const string ProfileName = "WifiTrackpad.mobileconfig";
     private const string ServerAuthentication = "1.3.6.1.5.5.7.3.1";
 
+    public static (string Path, string Password) EnrollPhone(string directory, PhonePairings phones)
+    {
+        Directory.CreateDirectory(directory);
+        using var setupLock = File.Open(Path.Combine(directory, "setup.lock"), FileMode.OpenOrCreate,
+            FileAccess.ReadWrite, FileShare.None);
+        using var root = LoadOrCreateRoot(Path.Combine(directory, "root.cer"));
+        var now = DateTimeOffset.Now;
+        var expires = new DateTimeOffset(root.NotAfter);
+        if (expires <= now)
+            throw new InvalidOperationException("触摸板根证书已到期，请更新根证书后再注册手机。");
+
+        var id = Guid.NewGuid().ToString("N");
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest($"CN=Wi-Fi Trackpad iPhone {id[..8]}", key,
+            HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            new OidCollection { new(PhonePairings.ClientAuthentication) }, true));
+        request.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(root, true, false));
+        using var publicCertificate = request.Create(root, now.AddMinutes(-2), expires, RandomNumberGenerator.GetBytes(16));
+        using var identity = publicCertificate.CopyWithPrivateKey(key);
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(8));
+        var bundle = identity.Export(X509ContentType.Pkcs12, password);
+        try
+        {
+            var path = Path.Combine(directory, $"WifiTrackpad-iPhone-{id[..8]}.mobileconfig");
+            phones.Register(publicCertificate);
+            WriteProfile(path, root, Convert.ToBase64String(bundle), id);
+            return (path, password);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bundle);
+        }
+    }
+
     public static X509Certificate2 CreateServerCertificate(
         string directory, IEnumerable<IPAddress> addresses, out string profilePath)
     {
@@ -105,9 +142,20 @@ internal static class LocalTls
         }
     }
 
-    private static void WriteProfile(string path, X509Certificate2 root)
+    private static void WriteProfile(string path, X509Certificate2 root, string? identity = null, string? id = null)
     {
-        var identifier = $"local.wifitrackpad.{root.Thumbprint.ToLowerInvariant()}";
+        var identifier = $"local.wifitrackpad.{id ?? root.Thumbprint.ToLowerInvariant()}";
+        var identityPayload = identity is null ? "" : $"""
+                  <dict>
+                    <key>PayloadType</key><string>com.apple.security.pkcs12</string>
+                    <key>PayloadVersion</key><integer>1</integer>
+                    <key>PayloadIdentifier</key><string>{identifier}.client</string>
+                    <key>PayloadUUID</key><string>{Guid.NewGuid():D}</string>
+                    <key>PayloadDisplayName</key><string>Wi-Fi Trackpad iPhone</string>
+                    <key>PayloadCertificateFileName</key><string>WifiTrackpad-iPhone.p12</string>
+                    <key>PayloadContent</key><data>{identity}</data>
+                  </dict>
+            """;
         var profile = $"""
             <?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -117,7 +165,7 @@ internal static class LocalTls
                 <key>PayloadVersion</key><integer>1</integer>
                 <key>PayloadIdentifier</key><string>{identifier}</string>
                 <key>PayloadUUID</key><string>{Guid.NewGuid():D}</string>
-                <key>PayloadDisplayName</key><string>Wi-Fi 触摸板证书</string>
+                <key>PayloadDisplayName</key><string>{(identity is null ? "Wi-Fi 触摸板证书" : "Wi-Fi 触摸板手机身份")}</string>
                 <key>PayloadContent</key>
                 <array>
                   <dict>
@@ -129,6 +177,7 @@ internal static class LocalTls
                     <key>PayloadCertificateFileName</key><string>WifiTrackpadRoot.cer</string>
                     <key>PayloadContent</key><data>{Convert.ToBase64String(root.RawData)}</data>
                   </dict>
+            {identityPayload}
                 </array>
               </dict>
             </plist>

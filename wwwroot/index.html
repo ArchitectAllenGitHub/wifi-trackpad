@@ -4,12 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101518">
+  <!-- standalone metadata -->
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/trackpad.webmanifest">
+  <!-- standalone metadata -->
   <title>Wi-Fi 触摸板</title>
-  <link rel="manifest" href="trackpad.webmanifest">
-  <link rel="stylesheet" href="trackpad.css">
-  <script src="trackpad.js" defer></script>
+  <link rel="stylesheet" href="/trackpad.css">
+  <script src="/bluetooth.js" defer></script>
+  <script type="module" src="/trackpad.js"></script>
 </head>
 <body>
   <main>
@@ -19,16 +22,24 @@
     </header>
 
     <form id="pairing" hidden>
-      <label for="code">Windows 窗口里的 8 位配对码</label>
+      <label id="code-label" for="code">Windows 窗口里的 8 位配对码</label>
       <div class="pairing-row">
         <input id="code" type="text" inputmode="numeric" maxlength="8" pattern="[0-9]{8}" required>
         <button type="submit">配对</button>
       </div>
+      <button id="bluetooth-pair-again" class="secondary-button" type="button" hidden>重新配对</button>
       <p id="pairing-error" role="alert"></p>
     </form>
 
-    <p class="hint">单指轻点左键，双指轻点右键。单指连点两下，第二下按住滑动可拖选文字。</p>
+    <p id="ble-browser-help" class="hint" hidden>
+      请用已启用 beacio 的 Safari 普通标签页，或在 Bluefy 中打开蓝牙入口。<br>
+      <code id="ble-browser-address"></code>
+    </p>
+    <p class="hint">单指轻点左键，双指轻点右键。双指滑动滚动，捏合缩放。单指连点两下，第二下按住滑动可拖选文字。</p>
     <p class="hint">横放手机使用。若已锁定竖排方向，请把手机顶部朝左。</p>
+    <p id="bluetooth-toolbar-hint" class="hint" hidden>可从 Safari 地址栏左侧的页面菜单选择「隐藏工具栏」。</p>
+    <p id="offline-status" class="hint" role="status" hidden></p>
+    <a id="transport-switch" href="/ble">使用蓝牙直连</a>
   </main>
   <div id="pad" aria-label="触摸区域，单指轻点左键，双指轻点右键，单指第二下按住滑动可拖选" hidden>
     <div id="wake-panel" hidden>

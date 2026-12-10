@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 
-internal sealed partial class DesktopInput : IDisposable
+internal sealed partial class DesktopInput(ILogger logger) : IDisposable
 {
     private const int MaxMove = 120;
     private const int WheelStep = 120;
@@ -18,8 +18,18 @@ internal sealed partial class DesktopInput : IDisposable
     private const string DragCommand = "drag";
     private const string StartDragAction = "start";
     private const string EndDragAction = "end";
+    private const string TouchpadStart = "ts";
+    private const string TouchpadMove = "tm";
+    private const string TouchpadEnd = "te";
+    private const string TouchpadCancel = "tc";
+    private const int FallbackScrollDistance = 400;
     private static readonly Lock InputLock = new();
     private static DesktopInput? dragOwner;
+    private PrecisionTouchpad? touchpad;
+    private bool touchpadActive;
+    private bool touchpadUnavailable;
+    private int lastCenterY;
+    private int scrollRemainder;
 
     private enum VirtualKey : ushort
     {
@@ -45,7 +55,10 @@ internal sealed partial class DesktopInput : IDisposable
     public void Dispose()
     {
         lock (InputLock)
+        {
             EndDrag();
+            EndTouchpad(cancel: true);
+        }
     }
 
     private bool TryApplyInput(string message)
@@ -76,6 +89,18 @@ internal sealed partial class DesktopInput : IDisposable
             case ["scroll", "down"]:
                 Send(Create(Wheel, data: -WheelStep));
                 return true;
+            case [TouchpadStart, var start] when PrecisionTouchpad.TryParseFrame(start, out var initialFrame):
+                StartTouchpad(initialFrame);
+                return true;
+            case [TouchpadMove, var move] when PrecisionTouchpad.TryParseFrame(move, out var updatedFrame):
+                MoveTouchpad(updatedFrame);
+                return true;
+            case [TouchpadEnd]:
+                EndTouchpad(cancel: false);
+                return true;
+            case [TouchpadCancel]:
+                EndTouchpad(cancel: true);
+                return true;
             case ["gesture", "3" or "4", "up"]:
                 SendShortcut(VirtualKey.Windows, VirtualKey.Tab);
                 return true;
@@ -104,6 +129,69 @@ internal sealed partial class DesktopInput : IDisposable
             default:
                 return false;
         }
+    }
+
+    private void StartTouchpad(PrecisionTouchpad.ContactFrame frame)
+    {
+        if (touchpadActive)
+            EndTouchpad(cancel: true);
+        touchpadActive = true;
+        lastCenterY = frame.CenterY;
+        scrollRemainder = 0;
+        if (touchpadUnavailable)
+            return;
+
+        if (touchpad is null && (touchpad = PrecisionTouchpad.TryCreate(out var error)) is null)
+        {
+            touchpadUnavailable = true;
+            logger.LogWarning("当前 Windows 无法创建原生触摸板（错误 {Error}），双指仅支持上下滚动。", error);
+        }
+        else if (!touchpad.Start(frame))
+        {
+            HandleTouchpadError();
+        }
+    }
+
+    private void MoveTouchpad(PrecisionTouchpad.ContactFrame frame)
+    {
+        if (!touchpadActive)
+            return;
+        var deltaY = lastCenterY - frame.CenterY;
+        lastCenterY = frame.CenterY;
+
+        if (touchpad is not null)
+        {
+            if (touchpad.Move(frame))
+                return;
+            HandleTouchpadError();
+        }
+
+        scrollRemainder += deltaY;
+        var steps = scrollRemainder / FallbackScrollDistance;
+        scrollRemainder %= FallbackScrollDistance;
+        if (steps != 0)
+            Send(Create(Wheel, data: Math.Clamp(steps, -4, 4) * WheelStep));
+    }
+
+    private void EndTouchpad(bool cancel)
+    {
+        if (touchpadActive && !cancel && touchpad is not null && !touchpad.Release())
+            HandleTouchpadError();
+        touchpadActive = false;
+        if (cancel)
+        {
+            touchpad?.Dispose();
+            touchpad = null;
+        }
+    }
+
+    private void HandleTouchpadError()
+    {
+        logger.LogWarning("Windows 原生触摸板输入失败（错误 {Error}），双指仅支持上下滚动。",
+            Marshal.GetLastPInvokeError());
+        touchpad?.Dispose();
+        touchpad = null;
+        touchpadUnavailable = true;
     }
 
     private void EndDrag()

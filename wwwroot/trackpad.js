@@ -2,8 +2,10 @@
 
 const pairing = document.querySelector("#pairing");
 const code = document.querySelector("#code");
-const pairButton = pairing.querySelector("button");
+const codeLabel = document.querySelector("#code-label");
+const pairButton = pairing.querySelector('button[type="submit"]');
 const pairingError = document.querySelector("#pairing-error");
+const bluetoothPairAgain = document.querySelector("#bluetooth-pair-again");
 const status = document.querySelector("#status");
 const setup = document.querySelector("main");
 const pad = document.querySelector("#pad");
@@ -11,23 +13,38 @@ const wakePanel = document.querySelector("#wake-panel");
 const wakeStatus = document.querySelector("#wake-status");
 const wakeRetry = document.querySelector("#wake-retry");
 const rotatedPad = window.matchMedia("(orientation: portrait) and (pointer: coarse)");
+const transportSwitch = document.querySelector("#transport-switch");
+const bluetoothPath = "/ble";
+const bluetoothMode = location.pathname.replace(/\/$/, "") === bluetoothPath ||
+    new URLSearchParams(location.search).get("mode") === "ble";
+const bluetoothNeedsSafari = bluetoothMode && navigator.standalone === true && !navigator.bluetooth;
 
 const reconnectDelay = 1500;
+const maxBluetoothRetryDelay = 15000;
+const phoneCredentialTimeout = 4000;
 const maxMovement = 120;
-const scrollPixels = 32;
 const tapTolerance = 8;
 const tapDuration = 260;
 const doubleTapInterval = 280;
 const doubleTapDistance = 32;
 const dragStart = "drag start";
 const dragEnd = "drag end";
-const scrollGrace = 80;
+const touchpadGrace = 80;
+const touchpadWidth = 10000;
+const touchpadHeight = 6000;
 const swipeDistance = 42;
 const swipeAxisRatio = 1.25;
 const movementScale = 1.65;
 const wakeNoticeDuration = 2400;
 
 let socket;
+let bluetooth;
+let connectingBluetooth = false;
+let pairingBluetoothAgain = false;
+let bluetoothRetryTimer;
+let bluetoothRetryDelay = reconnectDelay;
+let bluetoothReady = false;
+let phoneCredential;
 let wakeLock;
 let requestingWakeLock = false;
 let wakeNoticeTimer;
@@ -38,7 +55,6 @@ let retryTimer;
 let frame;
 let pendingX = 0;
 let pendingY = 0;
-let pendingScroll = 0;
 let gesture;
 let pendingTap;
 let tapTimer;
@@ -53,6 +69,12 @@ function showStatus(message, connected = false) {
 function retry() {
     clearTimeout(retryTimer);
     retryTimer = setTimeout(connect, reconnectDelay);
+}
+
+function currentConnection() {
+    if (bluetoothMode)
+        return bluetooth?.connected ? bluetooth : undefined;
+    return socket?.readyState === WebSocket.OPEN ? socket : undefined;
 }
 
 function showWakeStatus(message, canRetry = false, autoHide = false) {
@@ -74,7 +96,7 @@ function releaseWakeLock() {
 }
 
 async function keepScreenAwake() {
-    if (!pageActive || document.hidden || socket?.readyState !== WebSocket.OPEN ||
+    if (!pageActive || document.hidden || !currentConnection() ||
         requestingWakeLock || (wakeLock && !wakeLock.released))
         return;
 
@@ -84,11 +106,11 @@ async function keepScreenAwake() {
         return;
     }
 
-    const connectedSocket = socket;
+    const connection = currentConnection();
     requestingWakeLock = true;
     try {
         const acquiredLock = await navigator.wakeLock.request("screen");
-        if (!pageActive || document.hidden || socket !== connectedSocket || socket.readyState !== WebSocket.OPEN) {
+        if (!pageActive || document.hidden || currentConnection() !== connection) {
             await acquiredLock.release();
             return;
         }
@@ -103,17 +125,17 @@ async function keepScreenAwake() {
             if (wakeLock !== acquiredLock)
                 return;
             wakeLock = undefined;
-            if (pageActive && !document.hidden && socket === connectedSocket) {
+            if (pageActive && !document.hidden && currentConnection() === connection) {
                 retryWakeOnTouch = true;
                 showWakeStatus("系统已释放常亮", true);
             }
         });
     } catch {
-        if (pageActive && !document.hidden && socket === connectedSocket)
+        if (pageActive && !document.hidden && currentConnection() === connection)
             showWakeStatus("系统未授予常亮", true);
     } finally {
         requestingWakeLock = false;
-        if (socket !== connectedSocket)
+        if (currentConnection() !== connection)
             void keepScreenAwake();
     }
 }
@@ -124,7 +146,7 @@ wakeRetry.addEventListener("click", () => {
 });
 
 async function connect() {
-    if (connecting || socket || document.hidden)
+    if (bluetoothMode || connecting || socket || document.hidden)
         return;
 
     clearTimeout(retryTimer);
@@ -165,8 +187,150 @@ async function connect() {
     }
 }
 
+function showBluetoothForm(message) {
+    const saved = bluetoothPairing();
+    const remembered = Boolean(saved);
+    code.hidden = remembered;
+    code.disabled = remembered;
+    code.required = !remembered;
+    codeLabel.hidden = remembered;
+    bluetoothPairAgain.hidden = !remembered;
+    pairButton.textContent = remembered ? "连接蓝牙" : "搜索并连接蓝牙";
+    pairing.hidden = false;
+    showStatus(message ?? (saved?.phone ? "已识别手机证书"
+        : remembered ? "已保存蓝牙配对" : "等待蓝牙配对"));
+}
+
+function bluetoothPairing() {
+    if (pairingBluetoothAgain)
+        return undefined;
+    const saved = BluetoothInput.rememberedDevice();
+    return phoneCredential ? { id: saved?.id, credential: phoneCredential, phone: true } : saved;
+}
+
+async function initializeBluetooth() {
+    if (navigator.onLine !== false) {
+        showStatus("正在检查手机证书");
+        try {
+            const response = await fetch("/ble-credential", {
+                method: "POST",
+                cache: "no-store",
+                signal: AbortSignal.timeout(phoneCredentialTimeout)
+            });
+            if (response.ok) {
+                const credential = await response.text();
+                if (BluetoothInput.phoneSecretPattern.test(credential))
+                    phoneCredential = credential;
+            }
+        } catch {
+            // 离线时继续使用本地保存的配对。
+        }
+    }
+    bluetoothReady = true;
+    showBluetoothForm();
+    void connectBluetooth(true);
+}
+
+function retryBluetooth() {
+    clearTimeout(bluetoothRetryTimer);
+    if (!pageActive || document.hidden || !bluetoothPairing()?.id ||
+        !BluetoothInput.canReconnect())
+        return;
+
+    bluetoothRetryTimer = setTimeout(() => void connectBluetooth(true), bluetoothRetryDelay);
+    bluetoothRetryDelay = Math.min(bluetoothRetryDelay * 2, maxBluetoothRetryDelay);
+}
+
+async function connectBluetooth(automatic = false) {
+    if (!bluetoothMode || !bluetoothReady || bluetoothNeedsSafari || connectingBluetooth || bluetooth?.connected ||
+        !pageActive || document.hidden)
+        return;
+
+    const saved = bluetoothPairing();
+    if (automatic && (!saved?.id || !BluetoothInput.canReconnect()))
+        return;
+
+    if (!automatic && typeof navigator.bluetooth?.requestDevice !== "function") {
+        pairingError.textContent = "当前页面无法搜索蓝牙。请在 iPhone 设置中允许 Bluefy 使用蓝牙，或在 Safari 启用 beacio 并允许当前 HTTPS 网站。";
+        return;
+    }
+
+    clearTimeout(bluetoothRetryTimer);
+    connectingBluetooth = true;
+    pairButton.disabled = true;
+    bluetoothPairAgain.disabled = true;
+    pairingError.textContent = "";
+    if (automatic)
+        showStatus("正在恢复蓝牙连接");
+    let retryAutomatically = false;
+    try {
+        const connection = await BluetoothInput.connect({ code: saved ? "" : code.value.trim(), saved, automatic }, disconnected => {
+            if (bluetooth !== disconnected)
+                return;
+            bluetooth = undefined;
+            releaseWakeLock();
+            clearGestures();
+            showBluetoothForm("蓝牙已断开");
+            retryBluetooth();
+        });
+        if (!connection?.connected) {
+            if (automatic) {
+                showBluetoothForm("已记住配对，可点「连接蓝牙」");
+                retryAutomatically = true;
+            }
+            return;
+        }
+        if (!pageActive || document.hidden) {
+            connection.close();
+            return;
+        }
+
+        bluetooth = connection;
+        bluetoothRetryDelay = reconnectDelay;
+        pairingBluetoothAgain = false;
+        code.value = "";
+        pairing.hidden = true;
+        showStatus("蓝牙已连接", true);
+        retryWakeOnTouch = true;
+        void keepScreenAwake();
+    } catch (error) {
+        if (automatic) {
+            showBluetoothForm("等待电脑蓝牙，正在重试");
+            retryAutomatically = true;
+        } else {
+            if (error?.name === "NotFoundError")
+                pairingError.textContent = "未选择触摸板，请确认 Windows 已显示正在广播。";
+            else if (saved?.phone)
+                pairingError.textContent = "未能验证此电脑，请确认选中了当前地址对应的 Windows 电脑，并已重启接收程序。";
+            else if (saved)
+                pairingError.textContent = "未能恢复蓝牙配对。请选择原来的电脑，或点「重新配对」。";
+            else
+                pairingError.textContent = "蓝牙连接或配对失败，请检查系统蓝牙与 Windows 窗口里的配对码。";
+        }
+    } finally {
+        connectingBluetooth = false;
+        pairButton.disabled = false;
+        bluetoothPairAgain.disabled = false;
+        if (retryAutomatically)
+            retryBluetooth();
+    }
+}
+
+bluetoothPairAgain.addEventListener("click", () => {
+    clearTimeout(bluetoothRetryTimer);
+    pairingBluetoothAgain = true;
+    pairingError.textContent = "";
+    showBluetoothForm();
+    code.focus();
+});
+
 pairing.addEventListener("submit", async event => {
     event.preventDefault();
+    if (bluetoothMode) {
+        await connectBluetooth();
+        return;
+    }
+
     pairButton.disabled = true;
     pairingError.textContent = "";
     try {
@@ -188,8 +352,11 @@ pairing.addEventListener("submit", async event => {
 });
 
 function send(message) {
+    if (bluetoothMode)
+        return bluetooth?.send(message) ?? false;
     if (socket?.readyState !== WebSocket.OPEN ||
-        (socket.bufferedAmount >= 4096 && message !== dragEnd))
+        (socket.bufferedAmount >= 4096 && message !== dragEnd &&
+            message !== touchpadCommands.end && message !== touchpadCommands.cancel))
         return false;
     socket.send(message);
     return true;
@@ -223,12 +390,12 @@ function endDrag(flushMovement = false) {
 
 function clearGestures() {
     endDrag();
+    endTouchpad(touchpadCommands.cancel);
     discardTap();
     fingers.clear();
     gesture = undefined;
     pendingX = 0;
     pendingY = 0;
-    pendingScroll = 0;
     cancelAnimationFrame(frame);
     frame = undefined;
 }
@@ -242,15 +409,57 @@ function flush() {
     if (x || y)
         send(`move ${x} ${y}`);
 
-    const steps = Math.trunc(pendingScroll / scrollPixels);
-    if (steps && gesture?.count === 2 && !gesture.ended &&
-        performance.now() - gesture.countChangedAt < scrollGrace) {
-        frame = requestAnimationFrame(flush);
-        return;
+    if (gesture?.count === 2 && !gesture.tap && !gesture.ended && !gesture.cancelled) {
+        if (performance.now() - gesture.countChangedAt < touchpadGrace)
+            frame = requestAnimationFrame(flush);
+        else
+            sendTouchpadFrame();
     }
-    for (let i = 0; i < Math.min(4, Math.abs(steps)); i++)
-        send(steps > 0 ? "scroll up" : "scroll down");
-    pendingScroll %= scrollPixels;
+}
+
+function touchpadGeometry() {
+    const bounds = pad.getBoundingClientRect();
+    const rotated = rotatedPad.matches;
+    const width = rotated ? bounds.height : bounds.width;
+    const height = rotated ? bounds.width : bounds.height;
+    const scale = Math.min(touchpadWidth / width, touchpadHeight / height);
+    // 两轴用同一个比例，保留两指的真实距离变化。
+    return {
+        scale,
+        x: (rotated ? bounds.top : bounds.left) - (touchpadWidth / scale - width) / 2,
+        y: (rotated ? -bounds.right : bounds.top) - (touchpadHeight / scale - height) / 2
+    };
+}
+
+function touchpadFrame(start) {
+    const { scale, x, y } = gesture.touchpadGeometry;
+    const encode = (value, limit) => Math.max(0, Math.min(limit, Math.round(value * scale)))
+        .toString(16).padStart(4, "0");
+    let coordinates = "";
+    for (const finger of fingers.values()) {
+        coordinates += encode((start ? finger.startX : finger.x) - x, touchpadWidth);
+        coordinates += encode((start ? finger.startY : finger.y) - y, touchpadHeight);
+    }
+    return coordinates;
+}
+
+function sendTouchpadFrame() {
+    if (!gesture.touchpadFrame) {
+        const start = touchpadFrame(true);
+        if (!send(`${touchpadCommands.start} ${start}`))
+            return;
+        gesture.touchpadFrame = start;
+    }
+    const latest = touchpadFrame(false);
+    if (latest !== gesture.touchpadFrame && send(`${touchpadCommands.move} ${latest}`))
+        gesture.touchpadFrame = latest;
+}
+
+function endTouchpad(command) {
+    if (gesture?.touchpadFrame) {
+        send(command);
+        gesture.touchpadFrame = undefined;
+    }
 }
 
 function padPosition(event) {
@@ -285,7 +494,7 @@ function swipeDirection() {
 }
 
 pad.addEventListener("pointerdown", event => {
-    if (event.target === wakeRetry || event.button !== 0 || socket?.readyState !== WebSocket.OPEN)
+    if (event.target === wakeRetry || event.button !== 0 || !currentConnection())
         return;
 
     const now = performance.now();
@@ -299,6 +508,7 @@ pad.addEventListener("pointerdown", event => {
             commitTap();
         gesture = { count: 0, startedAt: now, tap: true, ended: false, cancelled: false, dragCandidate };
     } else {
+        endTouchpad(touchpadCommands.cancel);
         if (gesture.dragCandidate) {
             gesture.dragCandidate = false;
             commitTap();
@@ -313,7 +523,8 @@ pad.addEventListener("pointerdown", event => {
     if (!gesture.ended) {
         gesture.count = fingers.size;
         gesture.countChangedAt = now;
-        pendingScroll = 0;
+        if (gesture.count === 2)
+            gesture.touchpadGeometry = touchpadGeometry();
         if (gesture.count > 1) {
             pendingX = 0;
             pendingY = 0;
@@ -350,9 +561,7 @@ function movePointer(event) {
         }
         pendingX += (finger.x - (wasTap ? finger.startX : x)) * movementScale;
         pendingY += (finger.y - (wasTap ? finger.startY : y)) * movementScale;
-    } else if (gesture.count === 2) {
-        pendingScroll += (finger.y - y) / 2;
-    } else {
+    } else if (gesture.count !== 2 || gesture.tap) {
         return;
     }
 
@@ -372,16 +581,20 @@ function endPointer(event) {
             endDrag(true);
         }
         updateFinger(finger, event);
+        if (!gesture.ended && !gesture.cancelled && gesture.count === 2 && !gesture.tap) {
+            sendTouchpadFrame();
+            endTouchpad(touchpadCommands.end);
+        }
         if (!gesture.ended && (gesture.count === 3 || gesture.count === 4))
             gesture.swipe = swipeDirection();
     } else {
         endDrag();
+        endTouchpad(touchpadCommands.cancel);
         if (gesture.dragCandidate)
             discardTap();
         gesture.cancelled = true;
         pendingX = 0;
         pendingY = 0;
-        pendingScroll = 0;
     }
 
     // 第一次抬手确定手势，剩余手指的移动不能变成鼠标移动或滚动。
@@ -425,24 +638,72 @@ pad.addEventListener("pointerup", event => {
 pad.addEventListener("contextmenu", event => event.preventDefault());
 window.addEventListener("pagehide", () => {
     pageActive = false;
+    clearTimeout(bluetoothRetryTimer);
     releaseWakeLock();
     clearGestures();
+    bluetooth?.close();
 });
 window.addEventListener("pageshow", () => {
     pageActive = true;
+    bluetoothRetryDelay = reconnectDelay;
     void connect();
+    void connectBluetooth(true);
     void keepScreenAwake();
 });
-rotatedPad.addEventListener("change", clearGestures);
+if (typeof rotatedPad.addEventListener === "function")
+    rotatedPad.addEventListener("change", clearGestures);
+else
+    rotatedPad.addListener?.(clearGestures);
 document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
+        clearTimeout(bluetoothRetryTimer);
         releaseWakeLock();
         clearGestures();
+        bluetooth?.close();
     } else {
+        bluetoothRetryDelay = reconnectDelay;
         retryWakeOnTouch = true;
         void connect();
+        void connectBluetooth(true);
         void keepScreenAwake();
     }
 });
 
-connect();
+if (bluetoothMode) {
+    transportSwitch.href = "/";
+    transportSwitch.textContent = "切换到 Wi-Fi";
+    if (bluetoothNeedsSafari) {
+        document.querySelector("#ble-browser-address").textContent = new URL(bluetoothPath, location.href).href;
+        document.querySelector("#ble-browser-help").hidden = false;
+        showStatus("请用 Safari 打开");
+    } else {
+        document.querySelector("#bluetooth-toolbar-hint").hidden = false;
+        void initializeBluetooth();
+    }
+} else {
+    void connect();
+}
+
+if (window.isSecureContext && "serviceWorker" in navigator) {
+    const registration = navigator.serviceWorker.register("/trackpad-sw.js");
+    if (bluetoothMode && !bluetoothNeedsSafari) {
+        const offlineStatus = document.querySelector("#offline-status");
+        const showCacheStatus = async () => {
+            const cached = "caches" in window && await caches.match(bluetoothPath);
+            offlineStatus.textContent = cached
+                ? "蓝牙入口已缓存，可离线打开。"
+                : "蓝牙入口尚未缓存，离线前请先在当前浏览器打开蓝牙入口。";
+            offlineStatus.hidden = false;
+        };
+        const showCacheError = () => {
+            offlineStatus.textContent = "网页未能缓存，重新打开时可能需要联网。";
+            offlineStatus.hidden = false;
+        };
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+            void showCacheStatus().catch(showCacheError);
+        });
+        registration.then(() => navigator.serviceWorker.ready).then(showCacheStatus).catch(showCacheError);
+    } else {
+        registration.catch(() => {});
+    }
+}

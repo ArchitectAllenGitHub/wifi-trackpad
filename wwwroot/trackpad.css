@@ -35,6 +35,8 @@ header {
 h1 { margin: 0; font-size: 1.5rem; }
 output { color: #b9c5c7; font-size: .875rem; text-align: right; }
 .hint { margin: 0; color: #b9c5c7; font-size: .875rem; }
+#ble-browser-address { overflow-wrap: anywhere; }
+#transport-switch { color: #9bd5ff; padding: 8px 0; align-self: flex-start; }
 
 form, button, input { border: 1px solid #34464a; }
 form { padding: 14px; border-radius: 16px; background: #182126; }
@@ -53,6 +55,7 @@ input { flex: 1; min-width: 0; }
 button { min-height: 48px; touch-action: manipulation; }
 button:active:not(:disabled) { background: #3c5d55; }
 button:disabled { opacity: .55; }
+.secondary-button { margin-top: 8px; }
 #pairing-error { color: #ffb49f; margin: 8px 0 0; }
 #pairing-error:empty { display: none; }
 
