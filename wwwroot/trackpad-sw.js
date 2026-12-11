@@ -1,6 +1,6 @@
 "use strict";
 
-const cacheName = "wifi-trackpad-shell-v8";
+const cacheName = "wifi-trackpad-shell-v9";
 const shell = ["/", "/ble", "/trackpad.css", "/bluetooth.js", "/trackpad.js"];
 
 self.addEventListener("install", event => {

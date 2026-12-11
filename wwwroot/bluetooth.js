@@ -1,6 +1,9 @@
 "use strict";
 
 const touchpadCommands = Object.freeze({ start: "ts", move: "tm", end: "te", cancel: "tc" });
+const windowSwitchCommands = Object.freeze({
+    left: "window left", right: "window right", end: "window end", cancel: "window cancel", hold: "window hold"
+});
 
 class BluetoothInput {
     static serviceId = "49cb58e0-f7a1-44ed-83b8-4a836bfed8b2";
@@ -194,7 +197,8 @@ class BluetoothInput {
                 return true;
             }
             if (this.queue.length >= BluetoothInput.maxQueueLength && message !== BluetoothInput.dragRelease &&
-                message !== touchpadCommands.end && message !== touchpadCommands.cancel)
+                message !== touchpadCommands.end && message !== touchpadCommands.cancel &&
+                message !== windowSwitchCommands.end && message !== windowSwitchCommands.cancel)
                 return false;
             this.queue.push(message);
         }

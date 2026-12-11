@@ -34,6 +34,8 @@ const touchpadWidth = 10000;
 const touchpadHeight = 6000;
 const swipeDistance = 42;
 const swipeAxisRatio = 1.25;
+const windowSwitchHeartbeat = 2000;
+const maxWindowStepsPerFrame = 4;
 const movementScale = 1.65;
 const wakeNoticeDuration = 2400;
 
@@ -58,6 +60,7 @@ let pendingY = 0;
 let gesture;
 let pendingTap;
 let tapTimer;
+let windowSwitchTimer;
 const fingers = new Map();
 
 function showStatus(message, connected = false) {
@@ -356,7 +359,8 @@ function send(message) {
         return bluetooth?.send(message) ?? false;
     if (socket?.readyState !== WebSocket.OPEN ||
         (socket.bufferedAmount >= 4096 && message !== dragEnd &&
-            message !== touchpadCommands.end && message !== touchpadCommands.cancel))
+            message !== touchpadCommands.end && message !== touchpadCommands.cancel &&
+            message !== windowSwitchCommands.end && message !== windowSwitchCommands.cancel))
         return false;
     socket.send(message);
     return true;
@@ -391,6 +395,7 @@ function endDrag(flushMovement = false) {
 function clearGestures() {
     endDrag();
     endTouchpad(touchpadCommands.cancel);
+    endWindowSwitch(windowSwitchCommands.cancel);
     discardTap();
     fingers.clear();
     gesture = undefined;
@@ -409,11 +414,13 @@ function flush() {
     if (x || y)
         send(`move ${x} ${y}`);
 
-    if (gesture?.count === 2 && !gesture.tap && !gesture.ended && !gesture.cancelled) {
+    if ((gesture?.count === 2 || gesture?.count === 3) && !gesture.tap && !gesture.ended && !gesture.cancelled) {
         if (performance.now() - gesture.countChangedAt < touchpadGrace)
             frame = requestAnimationFrame(flush);
-        else
+        else if (gesture.count === 2)
             sendTouchpadFrame();
+        else
+            updateWindowSwitch(swipeOffset());
     }
 }
 
@@ -477,20 +484,53 @@ function updateFinger(finger, event) {
         gesture.tap = false;
 }
 
-function swipeDirection() {
+function swipeOffset() {
     let x = 0;
     let y = 0;
     for (const finger of fingers.values()) {
         x += finger.x - finger.startX;
         y += finger.y - finger.startY;
     }
+    return { x: x / gesture.count, y: y / gesture.count };
+}
+
+function swipeDirection({ x, y }) {
     const distanceX = Math.abs(x);
     const distanceY = Math.abs(y);
-    const required = swipeDistance * gesture.count;
-    if (distanceX >= required && distanceX >= distanceY * swipeAxisRatio)
+    if (distanceX >= swipeDistance && distanceX >= distanceY * swipeAxisRatio)
         return x > 0 ? "right" : "left";
-    if (distanceY >= required && distanceY >= distanceX * swipeAxisRatio)
+    if (distanceY >= swipeDistance && distanceY >= distanceX * swipeAxisRatio)
         return y > 0 ? "down" : "up";
+}
+
+function updateWindowSwitch(offset) {
+    if (gesture.windowSwitchOffset === undefined) {
+        const direction = swipeDirection(offset);
+        if (direction !== "left" && direction !== "right")
+            return;
+        if (!send(windowSwitchCommands[direction]))
+            return;
+
+        gesture.windowSwitchOffset = direction === "left" ? -swipeDistance : swipeDistance;
+        windowSwitchTimer = setInterval(() => send(windowSwitchCommands.hold), windowSwitchHeartbeat);
+    }
+
+    for (let step = 0; step < maxWindowStepsPerFrame; step++) {
+        const delta = offset.x - gesture.windowSwitchOffset;
+        if (Math.abs(delta) < swipeDistance)
+            break;
+        if (!send(delta < 0 ? windowSwitchCommands.left : windowSwitchCommands.right))
+            break;
+        gesture.windowSwitchOffset += Math.sign(delta) * swipeDistance;
+    }
+}
+
+function endWindowSwitch(command) {
+    if (gesture?.windowSwitchOffset === undefined)
+        return;
+    clearInterval(windowSwitchTimer);
+    send(command);
+    gesture.windowSwitchOffset = undefined;
 }
 
 pad.addEventListener("pointerdown", event => {
@@ -509,6 +549,7 @@ pad.addEventListener("pointerdown", event => {
         gesture = { count: 0, startedAt: now, tap: true, ended: false, cancelled: false, dragCandidate };
     } else {
         endTouchpad(touchpadCommands.cancel);
+        endWindowSwitch(windowSwitchCommands.cancel);
         if (gesture.dragCandidate) {
             gesture.dragCandidate = false;
             commitTap();
@@ -561,7 +602,7 @@ function movePointer(event) {
         }
         pendingX += (finger.x - (wasTap ? finger.startX : x)) * movementScale;
         pendingY += (finger.y - (wasTap ? finger.startY : y)) * movementScale;
-    } else if (gesture.count !== 2 || gesture.tap) {
+    } else if ((gesture.count !== 2 && gesture.count !== 3) || gesture.tap) {
         return;
     }
 
@@ -585,11 +626,16 @@ function endPointer(event) {
             sendTouchpadFrame();
             endTouchpad(touchpadCommands.end);
         }
-        if (!gesture.ended && (gesture.count === 3 || gesture.count === 4))
-            gesture.swipe = swipeDirection();
+        if (!gesture.ended && !gesture.cancelled && (gesture.count === 3 || gesture.count === 4)) {
+            const offset = swipeOffset();
+            if (gesture.count === 3)
+                updateWindowSwitch(offset);
+            gesture.swipe = swipeDirection(offset);
+        }
     } else {
         endDrag();
         endTouchpad(touchpadCommands.cancel);
+        endWindowSwitch(windowSwitchCommands.cancel);
         if (gesture.dragCandidate)
             discardTap();
         gesture.cancelled = true;
@@ -603,7 +649,9 @@ function endPointer(event) {
     if (fingers.size)
         return;
 
-    if (!gesture.cancelled) {
+    if (gesture.windowSwitchOffset !== undefined) {
+        endWindowSwitch(windowSwitchCommands.end);
+    } else if (!gesture.cancelled) {
         const isTap = gesture.tap && performance.now() - gesture.startedAt < tapDuration;
         if (isTap && gesture.count === 1) {
             if (gesture.dragCandidate) {

@@ -22,9 +22,19 @@ internal sealed partial class DesktopInput(ILogger logger) : IDisposable
     private const string TouchpadMove = "tm";
     private const string TouchpadEnd = "te";
     private const string TouchpadCancel = "tc";
+    private const string WindowSwitch = "window";
+    private const string PreviousWindow = "left";
+    private const string NextWindow = "right";
+    private const string ConfirmWindow = "end";
+    private const string CancelWindow = "cancel";
+    private const string KeepWindow = "hold";
+    private static readonly TimeSpan WindowSwitchTimeout = TimeSpan.FromSeconds(8);
     private const int FallbackScrollDistance = 400;
     private static readonly Lock InputLock = new();
     private static DesktopInput? dragOwner;
+    private static DesktopInput? windowSwitchOwner;
+    private Timer? windowSwitchTimer;
+    private long windowSwitchActivity;
     private PrecisionTouchpad? touchpad;
     private bool touchpadActive;
     private bool touchpadUnavailable;
@@ -37,6 +47,7 @@ internal sealed partial class DesktopInput(ILogger logger) : IDisposable
         Shift = 0x10,
         Control = 0x11,
         Alt = 0x12,
+        Escape = 0x1B,
         ArrowLeft = 0x25,
         ArrowRight = 0x27,
         A = 0x41,
@@ -58,13 +69,28 @@ internal sealed partial class DesktopInput(ILogger logger) : IDisposable
         {
             EndDrag();
             EndTouchpad(cancel: true);
+            EndWindowSwitch(cancel: true);
         }
     }
 
     private bool TryApplyInput(string message)
     {
-        switch (message.Split(' '))
+        var command = message.Split(' ');
+        if (command[0] != WindowSwitch)
+            windowSwitchOwner?.EndWindowSwitch(cancel: true);
+
+        switch (command)
         {
+            case [WindowSwitch, PreviousWindow or NextWindow]:
+                StepWindowSwitch(backwards: command[1] == PreviousWindow);
+                return true;
+            case [WindowSwitch, ConfirmWindow or CancelWindow]:
+                EndWindowSwitch(cancel: command[1] == CancelWindow);
+                return true;
+            case [WindowSwitch, KeepWindow]:
+                if (windowSwitchOwner == this)
+                    windowSwitchActivity = Environment.TickCount64;
+                return true;
             case ["move", var x, var y] when ReadOffset(x, out var dx) && ReadOffset(y, out var dy):
                 if ((dx != 0 || dy != 0) && (dragOwner is null || dragOwner == this))
                     Send(Create(Move, dx, dy));
@@ -129,6 +155,52 @@ internal sealed partial class DesktopInput(ILogger logger) : IDisposable
             default:
                 return false;
         }
+    }
+
+    private void StepWindowSwitch(bool backwards)
+    {
+        if (windowSwitchOwner is null)
+        {
+            if (dragOwner is not null || !Send(CreateKey(VirtualKey.Alt, 0)))
+                return;
+            windowSwitchOwner = this;
+            windowSwitchTimer = new Timer(CheckWindowSwitchTimeout, null, WindowSwitchTimeout, Timeout.InfiniteTimeSpan);
+        }
+        if (windowSwitchOwner != this)
+            return;
+
+        windowSwitchActivity = Environment.TickCount64;
+        if (backwards)
+            SendShortcut(VirtualKey.Shift, VirtualKey.Tab);
+        else
+            SendShortcut(VirtualKey.Tab);
+    }
+
+    private void CheckWindowSwitchTimeout(object? state)
+    {
+        lock (InputLock)
+        {
+            if (windowSwitchOwner != this)
+                return;
+            var elapsed = TimeSpan.FromMilliseconds(Environment.TickCount64 - windowSwitchActivity);
+            if (elapsed >= WindowSwitchTimeout)
+                EndWindowSwitch(cancel: true);
+            else
+                windowSwitchTimer?.Change(WindowSwitchTimeout - elapsed, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void EndWindowSwitch(bool cancel)
+    {
+        if (windowSwitchOwner != this)
+            return;
+
+        if (cancel)
+            SendShortcut(VirtualKey.Escape);
+        Send(CreateKey(VirtualKey.Alt, KeyUp));
+        windowSwitchOwner = null;
+        windowSwitchTimer?.Dispose();
+        windowSwitchTimer = null;
     }
 
     private void StartTouchpad(PrecisionTouchpad.ContactFrame frame)
