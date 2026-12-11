@@ -511,17 +511,25 @@ function updateWindowSwitch(offset) {
         if (!send(windowSwitchCommands[direction]))
             return;
 
-        gesture.windowSwitchOffset = direction === "left" ? -swipeDistance : swipeDistance;
+        gesture.windowSwitchOffset = offset;
         windowSwitchTimer = setInterval(() => send(windowSwitchCommands.hold), windowSwitchHeartbeat);
+        return;
     }
 
+    const anchor = gesture.windowSwitchOffset;
     for (let step = 0; step < maxWindowStepsPerFrame; step++) {
-        const delta = offset.x - gesture.windowSwitchOffset;
+        const dx = offset.x - anchor.x;
+        const dy = offset.y - anchor.y;
+        const horizontal = Math.abs(dx) >= Math.abs(dy);
+        const delta = horizontal ? dx : dy;
         if (Math.abs(delta) < swipeDistance)
             break;
-        if (!send(delta < 0 ? windowSwitchCommands.left : windowSwitchCommands.right))
+        const direction = horizontal ? (delta < 0 ? "left" : "right") : (delta < 0 ? "up" : "down");
+        if (!send(windowSwitchCommands[direction]))
             break;
-        gesture.windowSwitchOffset += Math.sign(delta) * swipeDistance;
+        // 每步只走主方向。同一次斜滑的横向和纵向不会先后各选一次。
+        anchor.x = horizontal ? anchor.x + Math.sign(dx) * swipeDistance : offset.x;
+        anchor.y = horizontal ? offset.y : anchor.y + Math.sign(dy) * swipeDistance;
     }
 }
 

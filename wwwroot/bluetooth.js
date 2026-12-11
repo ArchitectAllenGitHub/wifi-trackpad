@@ -2,7 +2,8 @@
 
 const touchpadCommands = Object.freeze({ start: "ts", move: "tm", end: "te", cancel: "tc" });
 const windowSwitchCommands = Object.freeze({
-    left: "window left", right: "window right", end: "window end", cancel: "window cancel", hold: "window hold"
+    left: "window left", right: "window right", up: "window up", down: "window down",
+    end: "window end", cancel: "window cancel", hold: "window hold"
 });
 
 class BluetoothInput {

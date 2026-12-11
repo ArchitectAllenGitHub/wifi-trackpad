@@ -23,8 +23,10 @@ internal sealed partial class DesktopInput(ILogger logger) : IDisposable
     private const string TouchpadEnd = "te";
     private const string TouchpadCancel = "tc";
     private const string WindowSwitch = "window";
-    private const string PreviousWindow = "left";
-    private const string NextWindow = "right";
+    private const string WindowLeft = "left";
+    private const string WindowRight = "right";
+    private const string WindowUp = "up";
+    private const string WindowDown = "down";
     private const string ConfirmWindow = "end";
     private const string CancelWindow = "cancel";
     private const string KeepWindow = "hold";
@@ -49,7 +51,9 @@ internal sealed partial class DesktopInput(ILogger logger) : IDisposable
         Alt = 0x12,
         Escape = 0x1B,
         ArrowLeft = 0x25,
+        ArrowUp = 0x26,
         ArrowRight = 0x27,
+        ArrowDown = 0x28,
         A = 0x41,
         D = 0x44,
         N = 0x4E,
@@ -81,8 +85,8 @@ internal sealed partial class DesktopInput(ILogger logger) : IDisposable
 
         switch (command)
         {
-            case [WindowSwitch, PreviousWindow or NextWindow]:
-                StepWindowSwitch(backwards: command[1] == PreviousWindow);
+            case [WindowSwitch, WindowLeft or WindowRight or WindowUp or WindowDown]:
+                StepWindowSwitch(command[1]);
                 return true;
             case [WindowSwitch, ConfirmWindow or CancelWindow]:
                 EndWindowSwitch(cancel: command[1] == CancelWindow);
@@ -157,23 +161,32 @@ internal sealed partial class DesktopInput(ILogger logger) : IDisposable
         }
     }
 
-    private void StepWindowSwitch(bool backwards)
+    private void StepWindowSwitch(string direction)
     {
         if (windowSwitchOwner is null)
         {
-            if (dragOwner is not null || !Send(CreateKey(VirtualKey.Alt, 0)))
+            if (direction is WindowUp or WindowDown || dragOwner is not null || !Send(CreateKey(VirtualKey.Alt, 0)))
                 return;
             windowSwitchOwner = this;
+            windowSwitchActivity = Environment.TickCount64;
             windowSwitchTimer = new Timer(CheckWindowSwitchTimeout, null, WindowSwitchTimeout, Timeout.InfiniteTimeSpan);
+            if (direction == WindowLeft)
+                SendShortcut(VirtualKey.Shift, VirtualKey.Tab);
+            else
+                SendShortcut(VirtualKey.Tab);
+            return;
         }
         if (windowSwitchOwner != this)
             return;
 
         windowSwitchActivity = Environment.TickCount64;
-        if (backwards)
-            SendShortcut(VirtualKey.Shift, VirtualKey.Tab);
-        else
-            SendShortcut(VirtualKey.Tab);
+        SendShortcut(direction switch
+        {
+            WindowLeft => VirtualKey.ArrowLeft,
+            WindowRight => VirtualKey.ArrowRight,
+            WindowUp => VirtualKey.ArrowUp,
+            _ => VirtualKey.ArrowDown
+        });
     }
 
     private void CheckWindowSwitchTimeout(object? state)
@@ -295,7 +308,7 @@ internal sealed partial class DesktopInput(ILogger logger) : IDisposable
 
     private static Input CreateKey(VirtualKey key, uint flags)
     {
-        if (key is VirtualKey.Windows or VirtualKey.ArrowLeft or VirtualKey.ArrowRight)
+        if (key is VirtualKey.Windows or VirtualKey.ArrowLeft or VirtualKey.ArrowUp or VirtualKey.ArrowRight or VirtualKey.ArrowDown)
             flags |= ExtendedKey;
 
         return new Input
